@@ -264,6 +264,11 @@ func TestReviewResolve(t *testing.T) {
 	if code != exitError || !strings.Contains(errOut, "comment 10 is not in a review thread of pull request o/r#3") {
 		t.Errorf("no thread: code %d, stderr %q", code, errOut)
 	}
+	// The error names the comment given, not the one that starts its thread.
+	code, _, errOut = runWith(s, "ghzt", "review-resolve", "3", "11", "-R", "o/r")
+	if code != exitError || !strings.Contains(errOut, "comment 11 is not in a review thread of pull request o/r#3") {
+		t.Errorf("no thread for a reply: code %d, stderr %q", code, errOut)
+	}
 
 	g.errors = []any{map[string]any{"message": "Resource not accessible\nby integration"}}
 	code, _, errOut = runWith(s, "ghzt", "review-resolve", "3", "10", "-R", "o/r")
