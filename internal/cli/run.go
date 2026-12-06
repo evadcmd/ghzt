@@ -207,7 +207,8 @@ gh:
   - Only the last 100000 bytes of each log are printed, as a failure is
     usually at the end; a note on stderr says how much came before. With
     --job, -o writes the whole log under GHZT_ROOT instead. A log over
-    100 MiB is an error either way.
+    100 MiB is an error either way. The cap is per job, so for a run with
+    many jobs --log-failed or --job prints much less than --log.
   - A job's log exists once the job has completed. A completed job that
     has none, as one that was skipped, gets a note on stderr instead.
   - There is no --attempt, --exit-status, --verbose or --web.

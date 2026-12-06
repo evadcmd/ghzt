@@ -151,7 +151,7 @@ func TestRunListEmptyAndErrors(t *testing.T) {
 		}
 	}
 	code, _, stderr = runWith(s, "gh", "run", "list", "-R", "o/bad")
-	if code != exitError || !strings.Contains(stderr, "has no ") {
+	if code != exitError || !strings.Contains(stderr, "has no total_count") {
 		t.Errorf("unexpected response: got (%d, %q)", code, stderr)
 	}
 }

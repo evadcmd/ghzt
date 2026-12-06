@@ -295,13 +295,17 @@ func listIn[T any](ctx context.Context, c *apiClient, path string, query url.Val
 			return nil, 0, err
 		}
 		var batch []T
-		for name, dst := range map[string]any{"total_count": &total, key: &batch} {
-			raw, ok := res[name]
+		// A slice, not a map: the field an error names is then always the same.
+		for _, f := range []struct {
+			name string
+			dst  any
+		}{{"total_count", &total}, {key, &batch}} {
+			raw, ok := res[f.name]
 			if !ok {
-				return nil, 0, fmt.Errorf("response to %s %s has no %s", http.MethodGet, path, name)
+				return nil, 0, fmt.Errorf("response to %s %s has no %s", http.MethodGet, path, f.name)
 			}
-			if err := json.Unmarshal(raw, dst); err != nil {
-				return nil, 0, fmt.Errorf("decode %s in response to %s %s: %w", name, http.MethodGet, path, err)
+			if err := json.Unmarshal(raw, f.dst); err != nil {
+				return nil, 0, fmt.Errorf("decode %s in response to %s %s: %w", f.name, http.MethodGet, path, err)
 			}
 		}
 		items = append(items, batch...)
