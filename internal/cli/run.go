@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -96,7 +97,8 @@ func newRunListCmd(s IO) *cobra.Command {
 			"ID and creation time. To find the runs of a pull request, filter by its\n" +
 			"head branch (gh pr view) with --branch.\n\n" +
 			"Unlike gh, --commit takes a full 40-digit SHA only, and there is no\n" +
-			"--workflow, --user, --created or --all.",
+			"--workflow, --user, --created or --all. With a filter, GitHub returns\n" +
+			"the newest 1000 matching runs at most.",
 		Args: cobra.NoArgs,
 	}
 	repo := addRepoFlag(cmd)
@@ -162,11 +164,19 @@ func newRunListCmd(s IO) *cobra.Command {
 			}
 			writeNoResults(s.ErrOut, len(rows), "runs")
 		}
+		// With a filter the API stops at maxFilteredRuns, while total_count
+		// may count every match: don't point to runs --limit can't reach.
+		if len(q) > 0 {
+			total = min(total, maxFilteredRuns)
+		}
 		writeListTruncated(s.ErrOut, len(runs), total)
 		return nil
 	}
 	return cmd
 }
+
+// maxFilteredRuns is how many runs the API returns for a filtered list.
+const maxFilteredRuns = 1000
 
 func newRunViewCmd(s IO) *cobra.Command {
 	var (
@@ -196,8 +206,10 @@ gh:
     step, and --log-failed isn't cut down to the failed steps.
   - Only the last 100000 bytes of each log are printed, as a failure is
     usually at the end; a note on stderr says how much came before. With
-    --job, -o writes the whole log under GHZT_ROOT instead.
-  - A job's log exists once the job has completed.
+    --job, -o writes the whole log under GHZT_ROOT instead. A log over
+    100 MiB is an error either way.
+  - A job's log exists once the job has completed. A completed job that
+    has none, as one that was skipped, gets a note on stderr instead.
   - There is no --attempt, --exit-status, --verbose or --web.
 
 The token needs read access to Actions.`,
@@ -431,6 +443,13 @@ func writeJobLogs(ctx context.Context, s IO, api *apiClient, repo repoRef, jobs 
 		// The API answers with a redirect to where the log is stored, which
 		// the client follows, without the token (auth.Transport).
 		data, _, err := api.getRaw(ctx, repo.path("actions", "jobs", id, "logs"), nil, "application/vnd.github+json", maxFileBytes)
+		if herr, ok := errors.AsType[*httpError](err); ok && herr.status == http.StatusNotFound {
+			// The job itself was found, so it is the log that is missing, as
+			// for a job that was skipped and never ran. The other jobs' logs
+			// are still worth printing.
+			_, _ = fmt.Fprintf(s.ErrOut, "no log found for job %s (%s, %s)\n", id, j.Name, j.Conclusion)
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -458,8 +477,13 @@ func writeJobLogs(ctx context.Context, s IO, api *apiClient, repo repoRef, jobs 
 	return nil
 }
 
+// maxLogSnapBytes is how far logTail moves its cut forward to reach the
+// start of a line. Further than that, the line is so long that starting
+// after it would leave out much of what the tail is there to show.
+const maxLogSnapBytes = 4096
+
 // logTail returns the last maxShowBytes of a log, from the start of a line
-// where there is one, and how many bytes it left out before them.
+// where one is near, and how many bytes it left out before them.
 func logTail(data []byte) ([]byte, int) {
 	if len(data) <= maxShowBytes {
 		return data, 0
@@ -468,10 +492,10 @@ func logTail(data []byte) ([]byte, int) {
 	if data[cut-1] == '\n' {
 		return data[cut:], cut
 	}
-	if i := bytes.IndexByte(data[cut:], '\n'); i >= 0 && cut+i+1 < len(data) {
+	if i := bytes.IndexByte(data[cut:cut+maxLogSnapBytes], '\n'); i >= 0 && cut+i+1 < len(data) {
 		cut += i + 1
 	} else {
-		// One long line: don't split a character. A rune is at most
+		// A long line: don't split a character. A rune is at most
 		// utf8.UTFMax bytes; data that isn't UTF-8 is cut where it is.
 		for i := 0; i < utf8.UTFMax-1 && cut < len(data) && !utf8.RuneStart(data[cut]); i++ {
 			cut++

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -252,6 +253,82 @@ func TestRunViewLogNotCompleted(t *testing.T) {
 	}
 }
 
+// A job that was skipped is completed but has no log: the API answers 404.
+func TestRunViewLogMissing(t *testing.T) {
+	skipped := map[string]any{
+		"id": 44, "run_id": 30, "name": "deploy", "status": "completed", "conclusion": "skipped",
+		"steps": []any{},
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /repos/o/r/actions/runs/30", reply(testRun))
+	mux.Handle("GET /repos/o/r/actions/runs/30/jobs", reply(map[string]any{"total_count": 2, "jobs": []any{skipped, testJobFailed}}))
+	mux.Handle("GET /repos/o/r/actions/jobs/44", reply(skipped))
+	mux.HandleFunc("GET /repos/o/r/actions/jobs/44/logs", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+	})
+	mux.HandleFunc("GET /repos/o/r/actions/jobs/42/logs", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(testLog))
+	})
+	s := fakeGitHub(t, mux)
+	root := t.TempDir()
+	getenv := s.Getenv
+	s.Getenv = func(k string) string {
+		if k == "GHZT_ROOT" {
+			return root
+		}
+		return getenv(k)
+	}
+	wantErr := "no log found for job 44 (deploy, skipped)\n"
+
+	// The log of the job after it is still printed.
+	code, stdout, stderr := runWith(s, "gh", "run", "view", "30", "-R", "o/r", "--log")
+	want := "job:\ttest\nid:\t42\nconclusion:\tfailure\n--\n" + testLog + "--\n"
+	if code != exitOK || stdout != want || stderr != wantErr {
+		t.Errorf("got (%d, %q, %q), want (0, %q, %q)", code, stdout, stderr, want, wantErr)
+	}
+
+	code, stdout, stderr = runWith(s, "gh", "run", "view", "-R", "o/r", "--job", "44", "--log", "-o", "44.txt")
+	if code != exitOK || stdout != "" || stderr != wantErr {
+		t.Errorf("-o: got (%d, %q, %q), want (0, \"\", %q)", code, stdout, stderr, wantErr)
+	}
+	if _, err := os.Stat(filepath.Join(root, "44.txt")); !os.IsNotExist(err) {
+		t.Errorf("-o wrote a file for a job without a log: %v", err)
+	}
+}
+
+func TestRunListFilteredTotal(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/o/r/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		runs := []any{}
+		// As the API does with a filter: nothing past the first 1000 runs.
+		if page, _ := strconv.Atoi(r.URL.Query().Get("page")); page <= 10 {
+			for range 100 {
+				runs = append(runs, testRun)
+			}
+		}
+		reply(map[string]any{"total_count": 5000, "workflow_runs": runs})(w, r)
+	})
+	s := fakeGitHub(t, mux)
+	code, stdout, stderr := runWith(s, "gh", "run", "list", "-R", "o/r", "-b", "main", "-L", "100")
+	wantErr := "… truncated, 900 more; raise --limit to see them\n"
+	if code != exitOK || strings.Count(stdout, "\n") != 100 || stderr != wantErr {
+		t.Errorf("filtered: got (%d, %d rows, %q), want (0, 100 rows, %q)", code, strings.Count(stdout, "\n"), stderr, wantErr)
+	}
+	// Every run the API returns was listed, so there is nothing to raise
+	// --limit for.
+	code, stdout, stderr = runWith(s, "gh", "run", "list", "-R", "o/r", "-b", "main", "-L", "2000")
+	if code != exitOK || strings.Count(stdout, "\n") != 1000 || stderr != "" {
+		t.Errorf("filtered, all 1000: got (%d, %d rows, %q), want (0, 1000 rows, \"\")", code, strings.Count(stdout, "\n"), stderr)
+	}
+	code, stdout, stderr = runWith(s, "gh", "run", "list", "-R", "o/r", "-L", "100")
+	wantErr = "… truncated, 4900 more; raise --limit to see them\n"
+	if code != exitOK || strings.Count(stdout, "\n") != 100 || stderr != wantErr {
+		t.Errorf("unfiltered: got (%d, %d rows, %q), want (0, 100 rows, %q)", code, strings.Count(stdout, "\n"), stderr, wantErr)
+	}
+}
+
 func TestRunViewLogTruncatedAndOutput(t *testing.T) {
 	// The cut falls right after the first line, so the tail starts at the second.
 	first := strings.Repeat("a", 50) + "\n"
@@ -283,7 +360,7 @@ func TestRunViewLogTruncatedAndOutput(t *testing.T) {
 	if code != exitOK || stdout != "" || stderr != wantErr {
 		t.Errorf("-o: got (%d, %q, %q), want (0, \"\", %q)", code, stdout, stderr, wantErr)
 	}
-	got, err := os.ReadFile(filepath.Join(root, "logs", "42.txt")) //nolint:gosec // G304: a path under the test temp dir.
+	got, err := os.ReadFile(filepath.Join(root, "logs", "42.txt"))
 	if err != nil || string(got) != first+rest {
 		t.Errorf("file = %d bytes, %v; want %d bytes", len(got), err, len(first+rest))
 	}
@@ -300,6 +377,11 @@ func TestLogTail(t *testing.T) {
 	tail, cut := logTail(data)
 	if cut != 2 || len(tail) != maxShowBytes-1 {
 		t.Errorf("long line: cut %d, tail %d bytes", cut, len(tail))
+	}
+	// A line that long isn't skipped: starting after it would leave "X" only.
+	data = []byte(strings.Repeat("a", 2*maxShowBytes) + "\nX")
+	if tail, cut := logTail(data); cut != maxShowBytes+2 || len(tail) != maxShowBytes {
+		t.Errorf("long line before a short one: cut %d, tail %d bytes", cut, len(tail))
 	}
 	// A cut inside a line moves on to the start of the next one.
 	data = []byte(strings.Repeat("a", 20) + "\n" + strings.Repeat("b", maxShowBytes-11) + "\nend\n")
