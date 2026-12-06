@@ -112,7 +112,7 @@ func newCommand(name string, s IO) *cobra.Command {
 
 func newGhCmd(s IO) *cobra.Command {
 	cmd := newRoot("gh", "Work with GitHub issues, pull requests and repos", s)
-	cmd.AddCommand(newIssueCmd(s), newPRCmd(s), newLabelCmd(s), newSearchCmd(s))
+	cmd.AddCommand(newIssueCmd(s), newPRCmd(s), newLabelCmd(s), newRunCmd(s), newSearchCmd(s))
 	return cmd
 }
 

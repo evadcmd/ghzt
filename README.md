@@ -72,6 +72,8 @@ read from `GHZT_ROOT` and committed at the same path in the repo; there is no
 - `gh issue view|create|comment|close|edit`
 - `gh pr view|list|create|edit|comment|review`
 - `gh label list|create`
+- `gh run list|view`: GitHub Actions runs, their jobs and steps, and with
+  `gh run view --job <id> --log` (or `--log-failed`) a job's log
 - `gh search issues|prs|repos|commits|code|users`
 
 `git`:
