@@ -192,11 +192,15 @@ func parseCommentID(s string) (int64, error) {
 }
 
 // threadStart returns the ID of the comment that starts the review thread
-// comment id is in: replies point to it, never to another reply.
-func threadStart(ctx context.Context, api *apiClient, repo repoRef, id int64) (int64, error) {
+// comment id is in: replies point to it, never to another reply. The comment
+// is looked up by repo alone, so it is checked to be on pull request number.
+func threadStart(ctx context.Context, api *apiClient, repo repoRef, number int, id int64) (int64, error) {
 	var comment apiReviewComment
 	if _, err := api.get(ctx, repo.path("pulls", "comments", strconv.FormatInt(id, 10)), nil, &comment); err != nil {
 		return 0, err
+	}
+	if !strings.HasSuffix(comment.PullRequestURL, "/pulls/"+strconv.Itoa(number)) {
+		return 0, fmt.Errorf("comment %d is not in a review thread of pull request %s#%d", id, repo, number)
 	}
 	if comment.InReplyToID != nil {
 		return *comment.InReplyToID, nil
@@ -236,7 +240,7 @@ func newReviewReplyCmd(s IO) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		start, err := threadStart(ctx, api, repo.ref, id)
+		start, err := threadStart(ctx, api, repo.ref, number, id)
 		if err != nil {
 			return err
 		}
@@ -295,8 +299,8 @@ type reviewThread struct {
 }
 
 // findReviewThread returns the review thread of pull request number that
-// comment start starts.
-func findReviewThread(ctx context.Context, api *apiClient, repo repoRef, number int, start int64) (reviewThread, error) {
+// comment start starts. id is the comment the user gave, which errors name.
+func findReviewThread(ctx context.Context, api *apiClient, repo repoRef, number int, id, start int64) (reviewThread, error) {
 	vars := record{"owner": repo.owner, "name": repo.name, "number": number}
 	for {
 		var data struct {
@@ -315,6 +319,8 @@ func findReviewThread(ctx context.Context, api *apiClient, repo repoRef, number 
 		if err := api.graphql(ctx, reviewThreadsQuery, vars, &data); err != nil {
 			return reviewThread{}, err
 		}
+		// threadStart found a comment on this pull request already, so
+		// this only happens when GraphQL can't see what REST could.
 		if data.Repository == nil || data.Repository.PullRequest == nil {
 			return reviewThread{}, fmt.Errorf("pull request %s#%d not found", repo, number)
 		}
@@ -325,7 +331,7 @@ func findReviewThread(ctx context.Context, api *apiClient, repo repoRef, number 
 			}
 		}
 		if !threads.PageInfo.HasNextPage {
-			return reviewThread{}, fmt.Errorf("comment %d is not in a review thread of pull request %s#%d", start, repo, number)
+			return reviewThread{}, fmt.Errorf("comment %d is not in a review thread of pull request %s#%d", id, repo, number)
 		}
 		vars["after"] = threads.PageInfo.EndCursor
 	}
@@ -358,11 +364,11 @@ func newReviewResolveCmd(s IO) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		start, err := threadStart(ctx, api, repo.ref, id)
+		start, err := threadStart(ctx, api, repo.ref, number, id)
 		if err != nil {
 			return err
 		}
-		thread, err := findReviewThread(ctx, api, repo.ref, number, start)
+		thread, err := findReviewThread(ctx, api, repo.ref, number, id, start)
 		if err != nil {
 			return err
 		}
