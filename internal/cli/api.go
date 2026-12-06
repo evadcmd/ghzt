@@ -273,6 +273,47 @@ func list[T any](ctx context.Context, c *apiClient, path string, query url.Value
 	}
 }
 
+// listIn is list for the endpoints that wrap their items in an object, as
+// {"total_count": n, "<key>": [...]}. It fetches up to limit items, all of
+// them if limit is 0, and returns the total with them.
+func listIn[T any](ctx context.Context, c *apiClient, path string, query url.Values, key string, limit int) ([]T, int, error) {
+	q := url.Values{}
+	for k, v := range query {
+		q[k] = v
+	}
+	perPage := maxPerPage
+	if limit > 0 && limit < perPage {
+		perPage = limit
+	}
+	q.Set("per_page", strconv.Itoa(perPage))
+	var items []T
+	total := 0
+	for page := 1; ; page++ {
+		q.Set("page", strconv.Itoa(page))
+		var res map[string]json.RawMessage
+		if _, err := c.get(ctx, path, q, &res); err != nil {
+			return nil, 0, err
+		}
+		var batch []T
+		for name, dst := range map[string]any{"total_count": &total, key: &batch} {
+			raw, ok := res[name]
+			if !ok {
+				return nil, 0, fmt.Errorf("response to %s %s has no %s", http.MethodGet, path, name)
+			}
+			if err := json.Unmarshal(raw, dst); err != nil {
+				return nil, 0, fmt.Errorf("decode %s in response to %s %s: %w", name, http.MethodGet, path, err)
+			}
+		}
+		items = append(items, batch...)
+		if limit > 0 && len(items) >= limit {
+			return items[:limit], total, nil
+		}
+		if len(batch) == 0 || len(items) >= total {
+			return items, total, nil
+		}
+	}
+}
+
 // searchResult is a page of the search API.
 type searchResult[T any] struct {
 	TotalCount int `json:"total_count"`
