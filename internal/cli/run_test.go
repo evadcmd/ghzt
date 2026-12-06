@@ -360,7 +360,7 @@ func TestRunViewLogTruncatedAndOutput(t *testing.T) {
 	if code != exitOK || stdout != "" || stderr != wantErr {
 		t.Errorf("-o: got (%d, %q, %q), want (0, \"\", %q)", code, stdout, stderr, wantErr)
 	}
-	got, err := os.ReadFile(filepath.Join(root, "logs", "42.txt"))
+	got, err := os.ReadFile(filepath.Join(root, "logs", "42.txt")) //nolint:gosec // G304: a path under the test temp dir.
 	if err != nil || string(got) != first+rest {
 		t.Errorf("file = %d bytes, %v; want %d bytes", len(got), err, len(first+rest))
 	}
